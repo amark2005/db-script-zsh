@@ -1,8 +1,8 @@
 #!/bin/sh
 set -e
 
-username="amar"
-pass="amark2005"
+username="usrname"
+pass="passname"
 image="gvenzl/oracle-xe:21-slim"
 container="oracle-xe"
 volume="oracle-xe-data"
