@@ -1,9 +1,9 @@
 #!/bin/sh
 set -e
 
-username="usrname"
-pass="yourpass"
-db_name="dbname"
+username="amar"
+pass="amark2005"
+db_name="amardb"
 host="127.0.0.1"
 port="27017"
 
@@ -73,7 +73,83 @@ case "$OS" in
     ;;
 esac
 
-# 2. Always stop MongoDB when exiting the shell
+# 2. Enable a single-node replica set before starting MongoDB
+configure_replica_set() {
+  CONFIG_FILE=""
+  case "$OS" in
+    Linux)
+      if [ -f /etc/mongod.conf ]; then
+        CONFIG_FILE="/etc/mongod.conf"
+      elif [ -f /etc/mongodb.conf ]; then
+        CONFIG_FILE="/etc/mongodb.conf"
+      else
+        printf "Error: MongoDB config file not found (/etc/mongod.conf or /etc/mongodb.conf).\n" >&2
+        exit 1
+      fi
+      ;;
+    Darwin)
+      CONFIG_FILE="$(brew --prefix)/etc/mongod.conf"
+      if [ ! -f "$CONFIG_FILE" ]; then
+        printf "Error: MongoDB config file not found: %s\n" "$CONFIG_FILE" >&2
+        exit 1
+      fi
+      ;;
+  esac
+
+  # Update or add replication.replSetName without requiring yq.
+  if ! $SUDO python3 - "$CONFIG_FILE" <<'PYCONFIG'
+import pathlib, re, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+lines = text.splitlines()
+start = next((i for i, line in enumerate(lines) if re.match(r'^replication\s*:', line)), None)
+changed = False
+if start is None:
+    if text and not text.endswith('\n'):
+        lines.append('')
+    lines += ['replication:', '  replSetName: rs0']
+    changed = True
+else:
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip() and not lines[i][0].isspace() and not lines[i].lstrip().startswith('#')),
+               len(lines))
+    key = next((i for i in range(start + 1, end)
+                if re.match(r'^\s+replSetName\s*:', lines[i])), None)
+    if key is None:
+        lines.insert(end, '  replSetName: rs0')
+        changed = True
+    elif re.sub(r'\s+#.*$', '', lines[key]).split(':', 1)[1].strip() != 'rs0':
+        indent = re.match(r'^\s*', lines[key]).group(0)
+        lines[key] = indent + 'replSetName: rs0'
+        changed = True
+if changed:
+    path.write_text('\n'.join(lines) + '\n')
+PYCONFIG
+  then
+    printf "Error: Could not update MongoDB config.\n" >&2
+    exit 1
+  fi
+
+  if [ "${changed:-0}" = "1" ]; then :; fi
+  printf "Replica-set configuration ensured in %s\n" "$CONFIG_FILE"
+
+  # Restart so mongod loads the replica-set setting, even if it was already running.
+  case "$SERVICE_MGR" in
+    brew)
+      brew services restart "$MONGO_SVC" >/dev/null
+      ;;
+    systemctl)
+      $SUDO systemctl restart "$MONGO_SVC"
+      ;;
+    service)
+      $SUDO service "$MONGO_SVC" restart
+      ;;
+  esac
+}
+
+configure_replica_set
+
+# 3. Always stop MongoDB when exiting the shell
 cleanup() {
   printf "\nShutting down MongoDB (%s)...\n" "$MONGO_SVC"
   case "$SERVICE_MGR" in
@@ -90,7 +166,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 3. Locate MongoDB shell (mongosh preferred, legacy mongo fallback)
+# 4. Locate MongoDB shell (mongosh preferred, legacy mongo fallback)
 if command -v mongosh >/dev/null 2>&1; then
   SHELL_BIN="mongosh"
 elif command -v mongo >/dev/null 2>&1; then
@@ -100,7 +176,7 @@ else
   exit 1
 fi
 
-# 4. Start MongoDB daemon if not already running
+# 5. Start MongoDB daemon if not already running
 if ! pgrep -x mongod >/dev/null 2>&1; then
   printf "Starting MongoDB (%s)...\n" "$MONGO_SVC"
   case "$SERVICE_MGR" in
@@ -116,7 +192,7 @@ if ! pgrep -x mongod >/dev/null 2>&1; then
   esac
 fi
 
-# 5. Wait until mongod accepts connections
+# 6. Wait until mongod accepts connections
 printf "Waiting for MongoDB to be ready...\n"
 elapsed=0
 until "$SHELL_BIN" --quiet --host "$host" --port "$port" --eval "db.runCommand({ hello: 1 }).ok" >/dev/null 2>&1; do
@@ -132,7 +208,7 @@ until "$SHELL_BIN" --quiet --host "$host" --port "$port" --eval "db.runCommand({
   fi
 done
 
-# 6. Idempotently ensure user exists in 'admin' and detect whether auth is enforced
+# 7. Idempotently ensure user exists in 'admin' and detect whether auth is enforced
 auth_required=0
 if "$SHELL_BIN" --quiet --host "$host" --port "$port" \
   -u "$username" -p "$pass" --authenticationDatabase admin \
@@ -160,7 +236,7 @@ else
   fi
 fi
 
-# 7. Connect to interactive shell (no exec, so EXIT trap runs cleanup on exit)
+# 8. Connect to interactive shell (no exec, so EXIT trap runs cleanup on exit)
 if [ "$auth_required" -eq 1 ]; then
   "$SHELL_BIN" --host "$host" --port "$port" \
     -u "$username" -p "$pass" --authenticationDatabase admin "$db_name"
