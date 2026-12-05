@@ -1,9 +1,9 @@
 #!/bin/sh
 set -e
 
-username="amar"
-pass="amark2005"
-db_name="amardb"
+username="usrnm"
+pass="pass123"
+db_name="dbnm"
 host="127.0.0.1"
 port="27017"
 
